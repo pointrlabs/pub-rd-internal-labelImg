@@ -107,6 +107,8 @@ class MainWindow(QMainWindow, WindowMixin):
         self._beginner = True
         self.screencast = "https://youtu.be/p0nR2YsCY_U"
 
+        self.default_prefdef_class_file = default_prefdef_class_file
+
         # Load predefined classes to the list
         self.load_predefined_classes(default_prefdef_class_file)
 
@@ -242,6 +244,15 @@ class MainWindow(QMainWindow, WindowMixin):
         save = action(get_str('save'), self.save_file,
                       'Ctrl+S', 'save', get_str('saveDetail'), enabled=False)
 
+        highlight_polygons = action(get_str('highlightPolygons'), self.highlight_polygons, None, 'highlight',
+                                    get_str('highlightPolygons'), enabled=True, checkable=True)
+        highlight_polygons.trigger()
+
+        increase_font_size = action(get_str('increaseFontSize'), partial(self.add_font_size, 2),
+                                    'Shift+=', 'increaseFontSize', get_str('increaseFontSize'), enabled=True)
+        decrease_font_size = action(get_str('decreaseFontSize'), partial(self.add_font_size, -2),
+                                    'Shift+-', 'decreaseFontSize', get_str('decreaseFontSize'), enabled=True)
+
         def get_format_meta(format):
             """
             returns a tuple containing (title, icon_name) of the selected format
@@ -277,9 +288,9 @@ class MainWindow(QMainWindow, WindowMixin):
 
         create = action(get_str('crtBox'), self.create_shape,
                         'w', 'new', get_str('crtBoxDetail'), enabled=False)
-        delete = action(get_str('delBox'), self.delete_selected_shape,
+        delete = action(get_str('delBox'), self.delete_selected_shapes,
                         'Delete', 'delete', get_str('delBoxDetail'), enabled=False)
-        copy = action(get_str('dupBox'), self.copy_selected_shape,
+        copy = action(get_str('dupBox'), self.copy_selected_shapes,
                       'Ctrl+D', 'copy', get_str('dupBoxDetail'),
                       enabled=False)
 
@@ -307,11 +318,11 @@ class MainWindow(QMainWindow, WindowMixin):
         self.zoom_widget.setEnabled(False)
 
         zoom_in = action(get_str('zoomin'), partial(self.add_zoom, 10),
-                         'Ctrl++', 'zoom-in', get_str('zoominDetail'), enabled=False)
+                         'Ctrl+=', 'zoom-in', get_str('zoominDetail'), enabled=False)
         zoom_out = action(get_str('zoomout'), partial(self.add_zoom, -10),
                           'Ctrl+-', 'zoom-out', get_str('zoomoutDetail'), enabled=False)
         zoom_org = action(get_str('originalsize'), partial(self.set_zoom, 100),
-                          'Ctrl+=', 'zoom', get_str('originalsizeDetail'), enabled=False)
+                          'Ctrl++', 'zoom', get_str('originalsizeDetail'), enabled=False)
         fit_window = action(get_str('fitWin'), self.set_fit_window,
                             'Ctrl+F', 'fit-window', get_str('fitWinDetail'),
                             checkable=True, enabled=False)
@@ -434,6 +445,8 @@ class MainWindow(QMainWindow, WindowMixin):
             self.single_class_mode,
             self.display_label_option,
             labels, advanced_mode, None,
+            highlight_polygons, None,
+            decrease_font_size, increase_font_size, None,
             hide_all, show_all, None,
             zoom_in, zoom_out, zoom_org, None,
             fit_window, fit_width, None,
@@ -456,7 +469,7 @@ class MainWindow(QMainWindow, WindowMixin):
         self.actions.advanced = (
             open, open_dir, change_save_dir, open_next_image, open_prev_image, save, save_format, None,
             create_mode, edit_mode, None,
-            hide_all, show_all)
+            hide_all, show_all, highlight_polygons)
 
         self.statusBar().showMessage('%s started.' % __appname__)
         self.statusBar().show()
@@ -764,7 +777,7 @@ class MainWindow(QMainWindow, WindowMixin):
 
     # Tzutalin 20160906 : Add file list and dock to move faster
     def file_item_double_clicked(self, item=None):
-        self.cur_img_idx = self.m_img_list.index(ustr(item.text()))
+        self.cur_img_idx = self.m_img_list.index(ustr(item.text().split(" ")[1]))
         filename = self.m_img_list[self.cur_img_idx]
         if filename:
             self.load_file(filename)
@@ -797,20 +810,22 @@ class MainWindow(QMainWindow, WindowMixin):
             pass
 
     # React to canvas signals.
-    def shape_selection_changed(self, selected=False):
-        if self._no_selection_slot:
-            self._no_selection_slot = False
-        else:
-            shape = self.canvas.selected_shape
-            if shape:
-                self.shapes_to_items[shape].setSelected(True)
-            else:
-                self.label_list.clearSelection()
-        self.actions.delete.setEnabled(selected)
-        self.actions.copy.setEnabled(selected)
-        self.actions.edit.setEnabled(selected)
-        self.actions.shapeLineColor.setEnabled(selected)
-        self.actions.shapeFillColor.setEnabled(selected)
+    def shape_selection_changed(self, selected_shapes):
+        self._no_selection_slot = True
+        for shape in self.canvas.selected_shapes:
+            shape.selected = False
+        self.label_list.clearSelection()
+        self.canvas.selected_shapes = selected_shapes
+        for shape in self.canvas.selected_shapes:
+            shape.selected = True
+            self.shapes_to_items[shape].setSelected(True)
+        self._no_selection_slot = False
+        n_selected = len(selected_shapes)
+        self.actions.delete.setEnabled(n_selected)
+        self.actions.copy.setEnabled(n_selected)
+        self.actions.edit.setEnabled(n_selected)
+        self.actions.shapeLineColor.setEnabled(n_selected)
+        self.actions.shapeFillColor.setEnabled(n_selected)
 
     def add_label(self, shape):
         shape.paint_label = self.display_label_option.isChecked()
@@ -911,16 +926,19 @@ class MainWindow(QMainWindow, WindowMixin):
             else:
                 self.label_file.save(annotation_file_path, shapes, self.file_path, self.image_data,
                                      self.line_color.getRgb(), self.fill_color.getRgb())
-            print('Image:{0} -> Annotation:{1}'.format(self.file_path, annotation_file_path))
+            img_index_text = "| Index:" + str(self.cur_img_idx + 1) if self.img_count > 1 else ""
+            print('Image:{0} -> Annotation:{1} {2}'.format(self.file_path, annotation_file_path, img_index_text))
             return True
         except LabelFileError as e:
             self.error_message(u'Error saving label data', u'<b>%s</b>' % e)
             return False
 
-    def copy_selected_shape(self):
-        self.add_label(self.canvas.copy_selected_shape())
-        # fix copy and delete
-        self.shape_selection_changed(True)
+    def copy_selected_shapes(self):
+        shapes = self.canvas.copy_selected_shapes()
+        for shape in shapes:
+            self.add_label(shape)
+
+        self.shape_selection_changed(shapes)
 
     def combo_selection_changed(self, index):
         text = self.combo_box.cb.itemText(index)
@@ -939,7 +957,6 @@ class MainWindow(QMainWindow, WindowMixin):
         item = self.current_item()
         if item and self.canvas.editing():
             self._no_selection_slot = True
-            self.canvas.select_shape(self.items_to_shapes[item])
             shape = self.items_to_shapes[item]
             # Add Chris
             self.diffc_button.setChecked(shape.difficult)
@@ -1009,6 +1026,9 @@ class MainWindow(QMainWindow, WindowMixin):
 
     def add_zoom(self, increment=10):
         self.set_zoom(self.zoom_widget.value() + increment)
+
+    def add_font_size(self, increment=2):
+        self.canvas.change_font_size(increment)
 
     def zoom_request(self, delta):
         # get the current scrollbar positions
@@ -1175,6 +1195,8 @@ class MainWindow(QMainWindow, WindowMixin):
         """
         Converts image counter to string representation.
         """
+        if self.img_count == 1:
+            return ""
         return '[{} / {}]'.format(self.cur_img_idx + 1, self.img_count)
 
     def show_bounding_box_from_annotation_file(self, file_path):
@@ -1217,7 +1239,7 @@ class MainWindow(QMainWindow, WindowMixin):
         assert not self.image.isNull(), "cannot paint null image"
         self.canvas.scale = 0.01 * self.zoom_widget.value()
         self.canvas.overlay_color = self.light_widget.color()
-        self.canvas.label_font_size = int(0.02 * max(self.image.width(), self.image.height()))
+        # self.canvas.label_font_size = int(0.02 * max(self.image.width(), self.image.height()))
         self.canvas.adjustSize()
         self.canvas.update()
 
@@ -1357,7 +1379,7 @@ class MainWindow(QMainWindow, WindowMixin):
             target_dir_path = ustr(default_open_dir_path)
         self.last_open_dir = target_dir_path
         self.import_dir_images(target_dir_path)
-        self.default_save_dir = target_dir_path
+        # self.default_save_dir = target_dir_path
         if self.file_path:
             self.show_bounding_box_from_annotation_file(file_path=self.file_path)
 
@@ -1372,8 +1394,8 @@ class MainWindow(QMainWindow, WindowMixin):
         self.m_img_list = self.scan_all_images(dir_path)
         self.img_count = len(self.m_img_list)
         self.open_next_image()
-        for imgPath in self.m_img_list:
-            item = QListWidgetItem(imgPath)
+        for index, imgPath in enumerate(self.m_img_list):
+            item = QListWidgetItem("[" + str(index + 1) + "] " + imgPath)
             self.file_list_widget.addItem(item)
 
     def verify_image(self, _value=False):
@@ -1549,6 +1571,9 @@ class MainWindow(QMainWindow, WindowMixin):
             else:
                 return False
 
+    def highlight_polygons(self, _value=False):
+        self.canvas.highlight_polygons = _value
+
     def discard_changes_dialog(self):
         yes, no, cancel = QMessageBox.Yes, QMessageBox.No, QMessageBox.Cancel
         msg = u'You have unsaved changes, would you like to save them and proceed?\nClick "No" to undo all changes.'
@@ -1571,8 +1596,10 @@ class MainWindow(QMainWindow, WindowMixin):
             self.canvas.update()
             self.set_dirty()
 
-    def delete_selected_shape(self):
-        self.remove_label(self.canvas.delete_selected())
+    def delete_selected_shapes(self):
+        deleted_shapes = self.canvas.delete_selected()
+        for shape in deleted_shapes:
+            self.remove_label(shape)
         self.set_dirty()
         if self.no_shapes():
             for action in self.actions.onShapesPresent:
@@ -1582,7 +1609,8 @@ class MainWindow(QMainWindow, WindowMixin):
         color = self.color_dialog.getColor(self.line_color, u'Choose Line Color',
                                            default=DEFAULT_LINE_COLOR)
         if color:
-            self.canvas.selected_shape.line_color = color
+            for shape in self.canvas.selected_shapes:
+                shape.line_color = color
             self.canvas.update()
             self.set_dirty()
 
@@ -1590,16 +1618,18 @@ class MainWindow(QMainWindow, WindowMixin):
         color = self.color_dialog.getColor(self.fill_color, u'Choose Fill Color',
                                            default=DEFAULT_FILL_COLOR)
         if color:
-            self.canvas.selected_shape.fill_color = color
+            for shape in self.canvas.selected_shapes:
+                shape.fill_color = color
             self.canvas.update()
             self.set_dirty()
 
     def copy_shape(self):
-        if self.canvas.selected_shape is None:
+        if not self.canvas.selected_shapes:
             # True if one accidentally touches the left mouse button before releasing
             return
         self.canvas.end_move(copy=True)
-        self.add_label(self.canvas.selected_shape)
+        for shape in self.canvas.selected_shapes:
+            self.add_label(shape)
         self.set_dirty()
 
     def move_shape(self):
@@ -1636,9 +1666,9 @@ class MainWindow(QMainWindow, WindowMixin):
             return
 
         self.set_format(FORMAT_YOLO)
-        t_yolo_parse_reader = YoloReader(txt_path, self.image)
+        t_yolo_parse_reader = YoloReader(txt_path, self.image, self.default_prefdef_class_file)
         shapes = t_yolo_parse_reader.get_shapes()
-        print(shapes)
+        # print(shapes)
         self.load_labels(shapes)
         self.canvas.verified = t_yolo_parse_reader.verified
 
@@ -1694,16 +1724,16 @@ def get_main_app(argv=None):
     app.setWindowIcon(new_icon("app"))
     # Tzutalin 201705+: Accept extra agruments to change predefined class file
     argparser = argparse.ArgumentParser()
-    argparser.add_argument("image_dir", nargs="?")
-    argparser.add_argument("class_file",
+    argparser.add_argument("--image_dir", nargs="?")
+    argparser.add_argument("--class_file",
                            default=os.path.join(os.path.dirname(__file__), "data", "predefined_classes.txt"),
                            nargs="?")
-    argparser.add_argument("save_dir", nargs="?")
+    argparser.add_argument("--save_dir", nargs="?")
     args = argparser.parse_args(argv[1:])
 
-    args.image_dir = args.image_dir and os.path.normpath(args.image_dir)
-    args.class_file = args.class_file and os.path.normpath(args.class_file)
-    args.save_dir = args.save_dir and os.path.normpath(args.save_dir)
+    args.image_dir = args.image_dir and os.path.abspath(os.path.normpath(args.image_dir))
+    args.class_file = args.class_file and os.path.abspath(os.path.normpath(args.class_file))
+    args.save_dir = args.save_dir and os.path.abspath(os.path.normpath(args.save_dir))
 
     # Usage : labelImg.py image classFile saveDir
     win = MainWindow(args.image_dir,
